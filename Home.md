@@ -2,11 +2,15 @@
 
 AMQP（Advanced Message Queuing Protocol，高级消息队列协议）是一个进程间传递异步消息的网络协议。
 
+
+
 RabbitMQ 是 amqp 协议的 Erlang 的实现。
 
 
 
 AMQP 的模型架构的主要角色包括：**生产者**、**消费者**、**交换器**、**队列**。
+
+
 
 生产者 (Producter) 即 消息投递方
 
@@ -433,58 +437,42 @@ func SampleConsumption(wg *sync.WaitGroup) {
 
 ```go
 /*
-Qos controls how many messages or how many bytes the server will try to keep on
-the network for consumers before receiving delivery acks.  The intent of Qos is
-to make sure the network buffers stay full between the server and client.
+当开启手动Ack模式时才起作用
+Qos 限制客户端在确认消息之前可以接收到的消息数量(预读数量)，默认不限制
+如果队列中有大量消息且消费端处理消息较慢，应设置Qos加以限制，
+否则客户端和RabbitMQ Server端都将耗费大量内存来保存预读的消息
 
-With a prefetch count greater than zero, the server will deliver that many
-messages to consumers before acknowledgments are received.  The server ignores
-this option when consumers are started with noAck because no acknowledgments
-are expected or sent.
 
-With a prefetch size greater than zero, the server will try to keep at least
-that many bytes of deliveries flushed to the network before receiving
-acknowledgments from the consumers.  This option is ignored when consumers are
-started with noAck.
-
-When global is true, these Qos settings apply to all existing and future
-consumers on all channels on the same connection.  When false, the Channel.Qos
-settings will apply to all existing and future consumers on this channel.
-
-Please see the RabbitMQ Consumer Prefetch documentation for an explanation of
-how the global flag is implemented in RabbitMQ, as it differs from the
-AMQP 0.9.1 specification in that global Qos settings are limited in scope to
-channels, not connections (https://www.rabbitmq.com/consumer-prefetch.html).
-
-To get round-robin behavior between consumers consuming from the same queue on
-different connections, set the prefetch count to 1, and the next available
-message on the server will be delivered to the next available consumer.
-
-If your consumer work time is reasonably consistent and not much greater
-than two times your network round trip time, you will see significant
-throughput improvements starting with a prefetch count of 2 or slightly
-greater as described by benchmarks on RabbitMQ.
-
-http://www.rabbitmq.com/blog/2012/04/25/rabbitmq-performance-measurements-part-2/
+prefetchCount 预读消息个数
+prefetchSize  预读字节数
+global true: Connection级别; false: Channel级别
 */
 func (ch *Channel) Qos(prefetchCount, prefetchSize int, global bool) error {}
 ```
 
+**Qos设置最佳实践**：
 
+- 如果有一个或多个消费者且可以快速处理消息，消息预读数可以稍微大一些，尽量让消费者保持忙碌；
+- 如果消息处理时间较为确定，且网络状态稳定，则只需将**本次的总处理时间除以客户端上每个消息的处理时间**（*(两次网络传输时间+处理时间)/处理时间*），即可得出合适的预取值；
+
+-  在有许多消费者且消息处理时间短的情况下，建议使用较低的预取值。太低的值会使消费者空闲，因为他们需要等待消息到达；过高的值则可能会使一个消费者忙碌，而其他消费者则处于空闲状态；
+- 如果有很多消费者和/或较长的消息处理时间，建议将预取计数设置为1，以使消息平均分配给所有消费者； 
+
+- 注意，如果开启了自动Ack，预取值将无效； 
+- 一个典型的错误是：进行无限的预取，其中一个客户端接收所有消息，用完内存并崩溃，从而导致所有消息都被重新传递
+
+![Qos](https://www.cloudamqp.com/img/blog/rabbitmq-prefetch-roundtime.jpg)
+
+refer: https://www.cloudamqp.com/blog/part1-rabbitmq-best-practice.html
 
 ## Channel.Notify系列方法
 
+注意：以下notify方法注册的chan在连接被关闭时**会被close，重连时需要重新注册！**
+
 ```go
 /*
-NotifyClose registers a listener for when the server sends a channel or
-connection exception in the form of a Connection.Close or Channel.Close method.
-Connection exceptions will be broadcast to all open channels and all channels
-will be closed, where channel exceptions will only be broadcast to listeners to
-this channel.
-
-The chan provided will be closed when the Channel is closed and on a
-graceful close, no error will be sent.
-
+NotifyClose 向server注册一个chan用于接收Connection/Channel关闭事件，
+当关闭时，该chan也会被close
 */
 func (ch *Channel) NotifyClose(c chan *Error) chan *Error {}
 
@@ -526,25 +514,17 @@ func (ch *Channel) NotifyFlow(c chan bool) chan bool {}
 
 
 /*
-NotifyReturn registers a listener for basic.return methods.  These can be sent
-from the server when a publish is undeliverable either from the mandatory or
-immediate flags.
-
-A return struct has a copy of the Publishing along with some error
-information about why the publishing failed.
-
+NotifyReturn 向server注册一个chan用于接收 消息不可达事件，
+chan中存放的是消息体的拷贝及一些附加的错误信息/消息不可达的原因
 */
 func (ch *Channel) NotifyReturn(c chan Return) chan Return {}
 
 
 
 /*
-NotifyCancel registers a listener for basic.cancel methods.  These can be sent
-from the server when a queue is deleted or when consuming from a mirrored queue
-where the master has just failed (and was moved to another node).
-
-The subscription tag is returned to the listener.
-
+NotifyCancel 向server注册一个chan用于接收订阅被取消的事件，
+包括queue被删除的事件和镜像模式下主节点下线的事件，
+han中存放的是 subscription tag
 */
 func (ch *Channel) NotifyCancel(c chan string) chan string {}
 
