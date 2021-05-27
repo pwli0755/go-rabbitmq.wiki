@@ -474,7 +474,7 @@ func (ch *Channel) Qos(prefetchCount, prefetchSize int, global bool) error {}
 
 ## Channel.Notify系列方法
 
-```
+```go
 /*
 NotifyClose registers a listener for when the server sends a channel or
 connection exception in the form of a Connection.Close or Channel.Close method.
